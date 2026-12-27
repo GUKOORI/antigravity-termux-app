@@ -1,0 +1,7 @@
+build/
+/Antigravity.apk
+*.jks
+*.keystore
+*.idsig
+.DS_Store
+__pycache__/
