@@ -43,10 +43,10 @@ aapt2 link -I "$ANDROID_JAR" \
   --java "$BUILD_DIR/gen" \
   "$BUILD_DIR/res.zip"
 
-# 4. Compile Java sources
+# 4. Compile Java sources (sort -u avoids Android FUSE duplicate readdir)
 echo "[4/7] Compiling Java sources..."
 javac --release 11 -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" \
-  "$APP_DIR/src/com/local/antigravity/MainActivity.java"
+  $(find "$APP_DIR/src" -name '*.java' | sort -u)
 
 # 5. Convert bytecode to DEX and package into APK
 echo "[5/7] Converting bytecode to classes.dex with d8..."

@@ -1,10 +1,15 @@
 package com.local.antigravity;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -30,6 +35,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -39,30 +45,166 @@ import java.net.Socket;
 public class MainActivity extends Activity {
     private static final String PRIMARY_URL = "http://localhost:4400";
     private static final String FALLBACK_URL = "http://127.0.0.1:4400";
+    private static final String TERMUX_PKG = "com.termux";
     private static final String TERMUX_PERM = "com.termux.permission.RUN_COMMAND";
-    private static final String START_SCRIPT = "/data/data/com.termux/files/home/.termux/start-agy-hub.sh";
-    private static final String TERMUX_WORKDIR = "/data/data/com.termux/files/home/work";
+    private static final String TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash";
+    private static final String TERMUX_HOME = "/data/data/com.termux/files/home";
     private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
     private static final int TERMUX_PERM_REQUEST_CODE = 1002;
+    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 20000L;
+
+    private static final String SETUP_ALLOW_EXTERNAL_CMD =
+            "mkdir -p ~/.termux && (grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties 2>/dev/null "
+                    + "|| echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && termux-reload-settings";
+    private static final String INSTALL_AGY_CMD =
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+
+    // Self-contained Termux launcher: starts agy --hub (if needed or on restart),
+    // waits for #t=<token> in log, and returns it via PendingIntent stdout.
+    private static final String AUTO_LOGIN_BASH_SCRIPT =
+            "export HOME=\"/data/data/com.termux/files/home\"\n"
+                    + "export PREFIX=\"/data/data/com.termux/files/usr\"\n"
+                    + "export PATH=\"$HOME/.local/bin:$HOME/.agy/bin:$PREFIX/bin:$PATH\"\n"
+                    + "MODE=\"${1:-auto}\"\n"
+                    + "LOG=\"$HOME/.cache/agy-hub.log\"\n"
+                    + "PIDFILE=\"$HOME/.cache/agy-hub.pid\"\n"
+                    + "mkdir -p \"$HOME/.cache\"\n"
+                    + "ESC=$(printf '\\033')\n"
+                    + "find_token() {\n"
+                    + "  [ -f \"$LOG\" ] || return 1\n"
+                    + "  sed \"s/${ESC}\\[[0-9;]*[a-zA-Z]//g\" \"$LOG\" | tr -d '\\r' | grep -Eo 'http://(localhost|127\\.0\\.0\\.1):4400/#t=[^[:space:]\"'\\''<>]+' | tail -n 1\n"
+                    + "}\n"
+                    + "find_auth() {\n"
+                    + "  [ -f \"$LOG\" ] || return 1\n"
+                    + "  sed \"s/${ESC}\\[[0-9;]*[a-zA-Z]//g\" \"$LOG\" | tr -d '\\r' | grep -Eo 'https://accounts\\.google\\.com/[^[:space:]\"'\\''<>]+' | tail -n 1\n"
+                    + "}\n"
+                    + "port_open() {\n"
+                    + "  (: < /dev/tcp/127.0.0.1/4400) 2>/dev/null\n"
+                    + "}\n"
+                    + "stop_existing() {\n"
+                    + "  if [ -f \"$PIDFILE\" ]; then\n"
+                    + "    OLD_PID=$(cat \"$PIDFILE\" 2>/dev/null || true)\n"
+                    + "    [ -n \"$OLD_PID\" ] && kill \"$OLD_PID\" 2>/dev/null || true\n"
+                    + "  fi\n"
+                    + "  for p in /proc/[0-9]*; do\n"
+                    + "    pid=\"${p#/proc/}\"\n"
+                    + "    [ \"$pid\" = \"$$\" ] && continue\n"
+                    + "    cmd=\"$(tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null || true)\"\n"
+                    + "    case \"$cmd\" in\n"
+                    + "      *agy*\" --hub\"*)\n"
+                    + "        case \"$cmd\" in\n"
+                    + "          *\"/bash \"*|*\"bash -c\"*) ;;\n"
+                    + "          *) kill \"$pid\" 2>/dev/null || true ;;\n"
+                    + "        esac\n"
+                    + "        ;;\n"
+                    + "    esac\n"
+                    + "  done\n"
+                    + "  for i in 1 2 3 4 5 6 7 8; do\n"
+                    + "    port_open || break\n"
+                    + "    sleep 0.25\n"
+                    + "  done\n"
+                    + "}\n"
+                    + "AGY_BIN=\"$(command -v agy 2>/dev/null || true)\"\n"
+                    + "if [ -z \"$AGY_BIN\" ]; then\n"
+                    + "  echo \"ERR=AGY_NOT_FOUND\"\n"
+                    + "  exit 127\n"
+                    + "fi\n"
+                    + "if [ \"$MODE\" = \"restart\" ]; then\n"
+                    + "  stop_existing\n"
+                    + "elif port_open; then\n"
+                    + "  T=\"$(find_token || true)\"\n"
+                    + "  if [ -n \"$T\" ]; then\n"
+                    + "    echo \"TOKEN_URL=$T\"\n"
+                    + "    exit 0\n"
+                    + "  fi\n"
+                    + "  echo \"STATUS=RUNNING_NO_LOG\"\n"
+                    + "  exit 0\n"
+                    + "fi\n"
+                    + ": > \"$LOG\"\n"
+                    + "cd \"$HOME/work\" 2>/dev/null || cd \"$HOME\"\n"
+                    + "nohup \"$AGY_BIN\" --hub > \"$LOG\" 2>&1 < /dev/null &\n"
+                    + "PID=$!\n"
+                    + "echo \"$PID\" > \"$PIDFILE\"\n"
+                    + "disown \"$PID\" 2>/dev/null || true\n"
+                    + "i=0\n"
+                    + "while [ \"$i\" -lt 60 ]; do\n"
+                    + "  T=\"$(find_token || true)\"\n"
+                    + "  if [ -n \"$T\" ]; then\n"
+                    + "    j=0\n"
+                    + "    while [ \"$j\" -lt 12 ]; do\n"
+                    + "      port_open && break\n"
+                    + "      sleep 0.25\n"
+                    + "      j=$((j + 1))\n"
+                    + "    done\n"
+                    + "    echo \"TOKEN_URL=$T\"\n"
+                    + "    exit 0\n"
+                    + "  fi\n"
+                    + "  A=\"$(find_auth || true)\"\n"
+                    + "  if [ -n \"$A\" ]; then\n"
+                    + "    echo \"AUTH_URL=$A\"\n"
+                    + "    exit 0\n"
+                    + "  fi\n"
+                    + "  if ! kill -0 \"$PID\" 2>/dev/null; then\n"
+                    + "    echo \"ERR=EXITED\"\n"
+                    + "    tail -n 6 \"$LOG\" 2>/dev/null || true\n"
+                    + "    exit 1\n"
+                    + "  fi\n"
+                    + "  sleep 0.25\n"
+                    + "  i=$((i + 1))\n"
+                    + "done\n"
+                    + "if port_open; then\n"
+                    + "  echo \"STATUS=RUNNING_NO_TOKEN\"\n"
+                    + "  exit 0\n"
+                    + "fi\n"
+                    + "echo \"ERR=TIMEOUT\"\n"
+                    + "tail -n 6 \"$LOG\" 2>/dev/null || true\n"
+                    + "exit 1\n";
+
+    private static volatile MainActivity activeInstance;
+    private static int requestSeq = 100;
 
     private WebView webView;
+    private ScrollView overlayScroll;
     private LinearLayout loadingOverlay;
     private ProgressBar spinner;
     private TextView statusText;
     private TextView debugText;
+    private Button oneClickLoginBtn;
+    private Button oauthLoginBtn;
+    private LinearLayout helperRow;
+    private Button copyCmdBtn;
+    private Button openTermuxBtn;
     private EditText urlInput;
-    private LinearLayout buttonRow;
+    private LinearLayout manualRow;
     private Button chromeFallbackBtn;
+
     private ValueCallback<Uri[]> filePathCallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final StringBuilder errorLog = new StringBuilder();
+
     private long lastBackPressTime = 0;
     private boolean triedFallback = false;
     private boolean appRendered = false;
+    private boolean autoTokenAttempted = false;
+    private boolean autoRestartAttempted = false;
+    private int pendingRequestId = -1;
+    private String pendingMode = "auto";
+    private String pendingAuthUrl = null;
+    private String copyCmdPayload = SETUP_ALLOW_EXTERNAL_CMD;
+    private Runnable callbackTimeoutRunnable;
+
+    public static void dispatchTermuxResult(
+            int requestId, String stdout, String stderr, int exitCode, String errmsg) {
+        MainActivity inst = activeInstance;
+        if (inst != null) {
+            inst.handler.post(() -> inst.onTermuxResult(requestId, stdout, stderr, exitCode, errmsg));
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = this;
 
         Window window = getWindow();
         window.setStatusBarColor(Color.parseColor("#121212"));
@@ -82,11 +224,14 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Overlay for loading, auto-starting Termux, and auth fallback
+        // Overlay for loading, auto-login, onboarding, and manual fallback
+        overlayScroll = new ScrollView(this);
+        overlayScroll.setFillViewport(true);
+        overlayScroll.setBackgroundColor(Color.parseColor("#121212"));
+
         loadingOverlay = new LinearLayout(this);
         loadingOverlay.setOrientation(LinearLayout.VERTICAL);
         loadingOverlay.setGravity(Gravity.CENTER);
-        loadingOverlay.setBackgroundColor(Color.parseColor("#121212"));
         int pad = (int) (24 * d);
         loadingOverlay.setPadding(pad, pad, pad, pad);
 
@@ -94,7 +239,7 @@ public class MainActivity extends Activity {
         loadingOverlay.addView(spinner);
 
         statusText = new TextView(this);
-        statusText.setText("正在检查本地服务 (localhost:4400)...");
+        statusText.setText("正在连接本地 Antigravity (4400)...");
         statusText.setTextColor(Color.parseColor("#E5E7EB"));
         statusText.setTextSize(15);
         statusText.setGravity(Gravity.CENTER);
@@ -115,8 +260,62 @@ public class MainActivity extends Activity {
         dbgParams.topMargin = (int) (10 * d);
         loadingOverlay.addView(debugText, dbgParams);
 
+        // Primary one-click login button
+        oneClickLoginBtn = makeStyledButton("⚡ 一键启动并自动登录", "#2563EB", "#FFFFFF", d);
+        oneClickLoginBtn.setVisibility(View.GONE);
+        oneClickLoginBtn.setOnClickListener(v -> {
+            autoTokenAttempted = true;
+            autoRestartAttempted = true;
+            requestTermuxAutoLogin("restart", "正在一键启动 agy --hub 并拉取 Token...");
+        });
+        LinearLayout.LayoutParams ocParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        ocParams.topMargin = (int) (20 * d);
+        loadingOverlay.addView(oneClickLoginBtn, ocParams);
+
+        // OAuth browser button (shown only if agy needs initial Google sign-in)
+        oauthLoginBtn = makeStyledButton("去浏览器完成 Google 登录", "#059669", "#FFFFFF", d);
+        oauthLoginBtn.setVisibility(View.GONE);
+        oauthLoginBtn.setOnClickListener(v -> {
+            if (pendingAuthUrl != null && !pendingAuthUrl.isEmpty()) {
+                openInChromeCustomTab(pendingAuthUrl);
+            }
+        });
+        LinearLayout.LayoutParams oaParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        oaParams.topMargin = (int) (10 * d);
+        loadingOverlay.addView(oauthLoginBtn, oaParams);
+
+        // Onboarding helper row: copy setup command + open Termux
+        helperRow = new LinearLayout(this);
+        helperRow.setOrientation(LinearLayout.HORIZONTAL);
+        helperRow.setGravity(Gravity.CENTER);
+        helperRow.setVisibility(View.GONE);
+
+        copyCmdBtn = makeStyledButton("📋 复制 Termux 配置命令", "#1F2937", "#E5E7EB", d);
+        copyCmdBtn.setOnClickListener(v -> copyToClipboard(copyCmdPayload, "已复制命令，请切到 Termux 粘贴执行一次"));
+        LinearLayout.LayoutParams cpParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f);
+        helperRow.addView(copyCmdBtn, cpParams);
+
+        openTermuxBtn = makeStyledButton("打开 Termux", "#1F2937", "#93C5FD", d);
+        openTermuxBtn.setOnClickListener(v -> openTermuxApp());
+        LinearLayout.LayoutParams otParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        otParams.leftMargin = (int) (8 * d);
+        helperRow.addView(openTermuxBtn, otParams);
+
+        LinearLayout.LayoutParams hrParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        hrParams.topMargin = (int) (10 * d);
+        loadingOverlay.addView(helperRow, hrParams);
+
+        // Manual fallback URL input
         urlInput = new EditText(this);
-        urlInput.setHint("粘贴 4400 端口完整启动链接（首次认证用）");
+        urlInput.setHint("备选：手动粘贴 http://localhost:4400/#t=... 链接");
         urlInput.setHintTextColor(Color.parseColor("#6B7280"));
         urlInput.setTextColor(Color.parseColor("#F3F4F6"));
         urlInput.setBackgroundColor(Color.parseColor("#1F2937"));
@@ -129,20 +328,19 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams inParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        inParams.topMargin = (int) (16 * d);
+        inParams.topMargin = (int) (18 * d);
         loadingOverlay.addView(urlInput, inParams);
 
-        buttonRow = new LinearLayout(this);
-        buttonRow.setOrientation(LinearLayout.HORIZONTAL);
-        buttonRow.setGravity(Gravity.CENTER);
-        buttonRow.setVisibility(View.GONE);
+        manualRow = new LinearLayout(this);
+        manualRow.setOrientation(LinearLayout.HORIZONTAL);
+        manualRow.setGravity(Gravity.CENTER);
+        manualRow.setVisibility(View.GONE);
 
-        Button openUrlBtn = new Button(this);
-        openUrlBtn.setText("打开链接");
+        Button openUrlBtn = makeStyledButton("打开手动链接", "#374151", "#F3F4F6", d);
         openUrlBtn.setOnClickListener(v -> {
             String customUrl = urlInput.getText().toString().trim();
             if (customUrl.isEmpty()) {
-                checkAndStartServiceThenLoad(PRIMARY_URL);
+                startAutoFlow();
             } else {
                 if (!customUrl.startsWith("http://") && !customUrl.startsWith("https://")) {
                     customUrl = "http://" + customUrl;
@@ -150,34 +348,28 @@ public class MainActivity extends Activity {
                 reloadApp(customUrl);
             }
         });
-        buttonRow.addView(openUrlBtn);
+        LinearLayout.LayoutParams ouParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        manualRow.addView(openUrlBtn, ouParams);
 
-        Button retryBtn = new Button(this);
-        retryBtn.setText("重试 / 拉起服务");
-        retryBtn.setOnClickListener(v -> checkAndStartServiceThenLoad(PRIMARY_URL));
-        LinearLayout.LayoutParams rbParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        rbParams.leftMargin = (int) (10 * d);
-        buttonRow.addView(retryBtn, rbParams);
-
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = (int) (14 * d);
-        loadingOverlay.addView(buttonRow, rowParams);
-
-        chromeFallbackBtn = new Button(this);
-        chromeFallbackBtn.setText("临时用 Chrome 轻窗口打开");
-        chromeFallbackBtn.setVisibility(View.GONE);
+        chromeFallbackBtn = makeStyledButton("Chrome 打开", "#374151", "#D1D5DB", d);
         chromeFallbackBtn.setOnClickListener(v -> openInChromeCustomTab(PRIMARY_URL));
         LinearLayout.LayoutParams cfParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        cfParams.topMargin = (int) (8 * d);
-        loadingOverlay.addView(chromeFallbackBtn, cfParams);
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+        cfParams.leftMargin = (int) (8 * d);
+        manualRow.addView(chromeFallbackBtn, cfParams);
 
-        root.addView(loadingOverlay, new FrameLayout.LayoutParams(
+        LinearLayout.LayoutParams mrParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        mrParams.topMargin = (int) (8 * d);
+        loadingOverlay.addView(manualRow, mrParams);
+
+        overlayScroll.addView(loadingOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        root.addView(overlayScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -226,7 +418,7 @@ public class MainActivity extends Activity {
                 super.onPageFinished(view, url);
                 if ("about:blank".equals(url)) return;
                 CookieManager.getInstance().flush();
-                if (!appRendered && buttonRow.getVisibility() != View.VISIBLE) {
+                if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE) {
                     statusText.setText("页面已下载，正在初始化界面...");
                     scheduleRootCheck(0);
                 }
@@ -242,7 +434,7 @@ public class MainActivity extends Activity {
                         statusText.setText("localhost 连接失败，尝试 127.0.0.1:4400...");
                         webView.loadUrl(FALLBACK_URL);
                     } else {
-                        showErrorState("无法连接到本地端口 4400\n点「重试 / 拉起服务」自动启动 Termux");
+                        showControlPanel("无法连接到本地端口 4400\n点「一键启动并自动登录」自动拉起 Termux", false, false);
                     }
                 }
             }
@@ -258,7 +450,7 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                if (!appRendered) {
+                if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE) {
                     statusText.setText("正在加载 Antigravity (" + newProgress + "%)...");
                 }
             }
@@ -269,8 +461,7 @@ public class MainActivity extends Activity {
                     String m = consoleMessage.message();
                     appendError("JS: " + m);
                     if (m != null && m.contains("Missing LS CSRF token cookie")) {
-                        runOnUiThread(() -> showErrorState(
-                                "需要首次认证 Cookie\n请粘贴 4400 端口完整启动链接打开一次（或点下方用 Chrome 打开）"));
+                        runOnUiThread(MainActivity.this::handleMissingCsrfToken);
                     }
                 }
                 return super.onConsoleMessage(consoleMessage);
@@ -300,8 +491,39 @@ public class MainActivity extends Activity {
             webView.restoreState(savedInstanceState);
             scheduleRootCheck(0);
         } else {
-            checkAndStartServiceThenLoad(PRIMARY_URL);
+            startAutoFlow();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelCallbackTimeout();
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        super.onDestroy();
+    }
+
+    private Button makeStyledButton(String text, String bgHex, String textHex, float density) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setTextColor(Color.parseColor(textHex));
+        btn.setTextSize(14);
+        btn.setAllCaps(false);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(bgHex));
+        bg.setCornerRadius(10 * density);
+        btn.setBackground(bg);
+        int hPad = (int) (14 * density);
+        int vPad = (int) (12 * density);
+        btn.setPadding(hPad, vPad, hPad, vPad);
+        return btn;
     }
 
     private boolean isPort4400Open() {
@@ -313,68 +535,214 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void checkAndStartServiceThenLoad(String targetUrl) {
-        appRendered = false;
-        triedFallback = false;
-        errorLog.setLength(0);
-        spinner.setVisibility(View.VISIBLE);
-        debugText.setVisibility(View.GONE);
-        urlInput.setVisibility(View.GONE);
-        buttonRow.setVisibility(View.GONE);
-        chromeFallbackBtn.setVisibility(View.GONE);
-        statusText.setText("正在检查本地服务 (4400)...");
-        loadingOverlay.setVisibility(View.VISIBLE);
+    private boolean isTermuxInstalled() {
+        try {
+            getPackageManager().getPackageInfo(TERMUX_PKG, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
+    private void startAutoFlow() {
+        autoTokenAttempted = false;
+        autoRestartAttempted = false;
+        showLoadingState("正在检查本地服务 (4400)...");
         new Thread(() -> {
             if (isPort4400Open()) {
-                runOnUiThread(() -> reloadApp(targetUrl));
+                runOnUiThread(() -> reloadApp(PRIMARY_URL));
             } else {
-                runOnUiThread(() -> requestTermuxStartAndWait(targetUrl));
+                runOnUiThread(() -> requestTermuxAutoLogin("auto", "正在后台自动启动 agy --hub 并拉取 Token..."));
             }
         }).start();
     }
 
-    private void requestTermuxStartAndWait(String targetUrl) {
+    private void handleMissingCsrfToken() {
+        if (appRendered) return;
+        if (!autoTokenAttempted) {
+            autoTokenAttempted = true;
+            requestTermuxAutoLogin("auto", "检测到需要认证，正在自动拉取 Token...");
+        } else if (!autoRestartAttempted) {
+            autoRestartAttempted = true;
+            requestTermuxAutoLogin("restart", "旧 Token 已失效，正在自动重启 agy --hub 获取新 Token...");
+        } else {
+            showControlPanel(
+                    "自动获取 Token 未成功\n点「一键启动并自动登录」重试，或检查 Termux 配置",
+                    true,
+                    false);
+        }
+    }
+
+    private void requestTermuxAutoLogin(String mode, String message) {
+        pendingMode = mode;
+        pendingAuthUrl = null;
+        if (!isTermuxInstalled()) {
+            showControlPanel("未检测到 Termux，请先安装 Termux 并部署 agy CLI", false, false);
+            return;
+        }
         if (checkSelfPermission(TERMUX_PERM) != PackageManager.PERMISSION_GRANTED) {
-            statusText.setText("需要授权调用 Termux 自动启动 agy --hub...");
+            showLoadingState("需要授权调用 Termux，请在弹窗中允许...");
             requestPermissions(new String[]{TERMUX_PERM}, TERMUX_PERM_REQUEST_CODE);
             return;
         }
-        triggerTermuxRunCommand();
-        waitForPortAndLoad(targetUrl, 0);
+        showLoadingState(message);
+        dispatchTermuxBashCommand(mode);
     }
 
-    private void triggerTermuxRunCommand() {
-        statusText.setText("正在后台拉起 Termux agy --hub...");
+    private void dispatchTermuxBashCommand(String mode) {
+        cancelCallbackTimeout();
+        final int reqId = ++requestSeq;
+        pendingRequestId = reqId;
+
         try {
+            Intent callbackIntent = new Intent(this, TermuxResultReceiver.class);
+            callbackIntent.setAction(TermuxResultReceiver.ACTION_TERMUX_RESULT);
+            callbackIntent.setPackage(getPackageName());
+            callbackIntent.putExtra(TermuxResultReceiver.EXTRA_REQUEST_ID, reqId);
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                piFlags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                    this, reqId, callbackIntent, piFlags);
+
             Intent intent = new Intent("com.termux.RUN_COMMAND");
-            intent.setComponent(new ComponentName("com.termux", "com.termux.app.RunCommandService"));
-            intent.putExtra("com.termux.RUN_COMMAND_PATH", START_SCRIPT);
-            intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_WORKDIR);
+            intent.setComponent(new ComponentName(TERMUX_PKG, "com.termux.app.RunCommandService"));
+            intent.putExtra("com.termux.RUN_COMMAND_PATH", TERMUX_BASH);
+            intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
+                    new String[]{"-c", AUTO_LOGIN_BASH_SCRIPT, "--", mode});
+            intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME);
             intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+            intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent);
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent);
             } else {
                 startService(intent);
             }
+
+            callbackTimeoutRunnable = () -> {
+                if (pendingRequestId != reqId || appRendered) return;
+                pendingRequestId = -1;
+                new Thread(() -> {
+                    boolean open = isPort4400Open();
+                    runOnUiThread(() -> {
+                        if (open && !autoTokenAttempted) {
+                            reloadApp(PRIMARY_URL);
+                        } else {
+                            copyCmdPayload = SETUP_ALLOW_EXTERNAL_CMD;
+                            copyCmdBtn.setText("📋 复制 Termux 权限命令");
+                            showControlPanel(
+                                    "等待 Termux 回调超时\n请确认 Termux 已开启 allow-external-apps = true 并允许后台运行",
+                                    true,
+                                    false);
+                        }
+                    });
+                }).start();
+            };
+            handler.postDelayed(callbackTimeoutRunnable, TERMUX_CALLBACK_TIMEOUT_MS);
         } catch (Exception e) {
             appendError("拉起 Termux 失败: " + e.getMessage());
+            showControlPanel("调用 Termux 失败，请检查 Termux 权限设置", true, false);
         }
     }
 
-    private void waitForPortAndLoad(String targetUrl, int attempt) {
-        new Thread(() -> {
-            if (isPort4400Open()) {
-                runOnUiThread(() -> reloadApp(targetUrl));
-            } else if (attempt < 30) {
-                runOnUiThread(() -> statusText.setText(
-                        "正在等待 agy --hub 启动... (" + ((attempt + 1) / 2) + "s)"));
-                handler.postDelayed(() -> waitForPortAndLoad(targetUrl, attempt + 1), 500);
-            } else {
-                runOnUiThread(() -> showErrorState(
-                        "自动拉起超时，请确认 Termux 已允许后台运行并授权 RUN_COMMAND"));
+    private void cancelCallbackTimeout() {
+        if (callbackTimeoutRunnable != null) {
+            handler.removeCallbacks(callbackTimeoutRunnable);
+            callbackTimeoutRunnable = null;
+        }
+    }
+
+    private void onTermuxResult(int requestId, String stdout, String stderr, int exitCode, String errmsg) {
+        if (requestId != pendingRequestId) return;
+        pendingRequestId = -1;
+        cancelCallbackTimeout();
+
+        String tokenUrl = null;
+        String authUrl = null;
+        String status = null;
+        String errCode = null;
+        StringBuilder extraLog = new StringBuilder();
+
+        if (stdout != null) {
+            String[] lines = stdout.split("\\r?\\n");
+            for (String raw : lines) {
+                String line = raw.trim();
+                if (line.isEmpty()) continue;
+                if (line.startsWith("TOKEN_URL=")) {
+                    tokenUrl = line.substring("TOKEN_URL=".length()).trim();
+                } else if (line.startsWith("AUTH_URL=")) {
+                    authUrl = line.substring("AUTH_URL=".length()).trim();
+                } else if (line.startsWith("STATUS=")) {
+                    status = line.substring("STATUS=".length()).trim();
+                } else if (line.startsWith("ERR=")) {
+                    errCode = line.substring("ERR=".length()).trim();
+                } else {
+                    extraLog.append(line).append("\n");
+                }
             }
-        }).start();
+        }
+
+        if (tokenUrl != null && !tokenUrl.isEmpty()) {
+            reloadApp(tokenUrl);
+            return;
+        }
+
+        if (authUrl != null && !authUrl.isEmpty()) {
+            pendingAuthUrl = authUrl;
+            showControlPanel(
+                    "检测到尚未登录 Google 账号\n请先点击下方按钮完成登录，完成后切回本应用再点「一键登录」",
+                    false,
+                    true);
+            return;
+        }
+
+        if ("RUNNING_NO_LOG".equals(status)) {
+            if (autoTokenAttempted && !autoRestartAttempted) {
+                autoRestartAttempted = true;
+                requestTermuxAutoLogin("restart", "检测到手动启动的 agy --hub，正在接管重启并获取 Token...");
+            } else {
+                reloadApp(PRIMARY_URL);
+            }
+            return;
+        }
+
+        if ("RUNNING_NO_TOKEN".equals(status)) {
+            reloadApp(PRIMARY_URL);
+            return;
+        }
+
+        if ("AGY_NOT_FOUND".equals(errCode)) {
+            copyCmdPayload = INSTALL_AGY_CMD;
+            copyCmdBtn.setText("📋 复制 agy 安装命令");
+            showControlPanel(
+                    "Termux 中未检测到 agy CLI\n点击下方复制安装命令，在 Termux 粘贴执行后再回来点「一键登录」",
+                    true,
+                    false);
+            return;
+        }
+
+        if (errmsg != null && !errmsg.isEmpty()) {
+            appendError("Termux: " + errmsg);
+        }
+        if (stderr != null && !stderr.trim().isEmpty()) {
+            appendError(stderr.trim());
+        }
+        if (extraLog.length() > 0) {
+            appendError(extraLog.toString().trim());
+        }
+        if (errorLog.length() == 0) {
+            appendError("exitCode=" + exitCode);
+        }
+
+        copyCmdPayload = SETUP_ALLOW_EXTERNAL_CMD;
+        copyCmdBtn.setText("📋 复制 Termux 权限命令");
+        showControlPanel(
+                "自动启动未拿到登录链接\n可点「一键启动并自动登录」重试，或确认 Termux 配置",
+                true,
+                false);
     }
 
     @Override
@@ -382,11 +750,28 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == TERMUX_PERM_REQUEST_CODE) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                triggerTermuxRunCommand();
-                waitForPortAndLoad(PRIMARY_URL, 0);
+                showLoadingState("已获授权，正在后台拉起 agy --hub 并获取 Token...");
+                dispatchTermuxBashCommand(pendingMode);
             } else {
-                showErrorState("未授予 Termux 命令权限，请先手动在 Termux 启动 agy --hub");
+                showControlPanel("未授予 Termux 命令权限\n请在系统应用权限中允许调用 Termux 后重试", false, false);
             }
+        }
+    }
+
+    private void copyToClipboard(String text, String toastMsg) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("termux_cmd", text));
+            Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openTermuxApp() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(TERMUX_PKG);
+        if (launch != null) {
+            startActivity(launch);
+        } else {
+            Toast.makeText(this, "未找到 Termux 应用", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -423,46 +808,61 @@ public class MainActivity extends Activity {
                         if ("\"1\"".equals(value)) {
                             appRendered = true;
                             CookieManager.getInstance().flush();
-                            loadingOverlay.setVisibility(View.GONE);
+                            overlayScroll.setVisibility(View.GONE);
                         } else if (attempt < 20) {
                             scheduleRootCheck(attempt + 1);
-                        } else if (buttonRow.getVisibility() != View.VISIBLE) {
-                            showErrorState("界面渲染超时（#root 为空）\n首次打开请粘贴 4400 端口完整启动链接");
+                        } else if (oneClickLoginBtn.getVisibility() != View.VISIBLE) {
+                            handleMissingCsrfToken();
                         }
                     });
         }, 400);
     }
 
     private void appendError(String msg) {
-        if (errorLog.length() < 1200) {
+        if (msg != null && errorLog.length() < 1200) {
             errorLog.append(msg).append("\n");
         }
     }
 
-    private void showErrorState(String title) {
+    private void showLoadingState(String message) {
+        appRendered = false;
+        spinner.setVisibility(View.VISIBLE);
+        statusText.setText(message);
+        debugText.setVisibility(View.GONE);
+        oneClickLoginBtn.setVisibility(View.GONE);
+        oauthLoginBtn.setVisibility(View.GONE);
+        helperRow.setVisibility(View.GONE);
+        urlInput.setVisibility(View.GONE);
+        manualRow.setVisibility(View.GONE);
+        overlayScroll.setVisibility(View.VISIBLE);
+    }
+
+    private void showControlPanel(String title, boolean showHelperRow, boolean showOAuthBtn) {
         spinner.setVisibility(View.GONE);
         statusText.setText(title);
         if (errorLog.length() > 0) {
             debugText.setText(errorLog.toString().trim());
             debugText.setVisibility(View.VISIBLE);
+        } else {
+            debugText.setVisibility(View.GONE);
         }
+        oneClickLoginBtn.setVisibility(View.VISIBLE);
+        oauthLoginBtn.setVisibility(showOAuthBtn ? View.VISIBLE : View.GONE);
+        helperRow.setVisibility(showHelperRow ? View.VISIBLE : View.GONE);
         urlInput.setVisibility(View.VISIBLE);
-        buttonRow.setVisibility(View.VISIBLE);
-        chromeFallbackBtn.setVisibility(View.VISIBLE);
-        loadingOverlay.setVisibility(View.VISIBLE);
+        manualRow.setVisibility(View.VISIBLE);
+        overlayScroll.setVisibility(View.VISIBLE);
     }
 
     private void reloadApp(String url) {
         appRendered = false;
         triedFallback = false;
         errorLog.setLength(0);
-        spinner.setVisibility(View.VISIBLE);
-        debugText.setVisibility(View.GONE);
-        urlInput.setVisibility(View.GONE);
-        buttonRow.setVisibility(View.GONE);
-        chromeFallbackBtn.setVisibility(View.GONE);
-        statusText.setText("正在加载 " + url + " ...");
-        loadingOverlay.setVisibility(View.VISIBLE);
+        String displayUrl = url;
+        if (displayUrl != null && displayUrl.contains("#t=")) {
+            displayUrl = displayUrl.substring(0, displayUrl.indexOf("#t=")) + "#t=***";
+        }
+        showLoadingState("正在加载 " + displayUrl + " ...");
         // Force a full reload even when only the #t=... hash fragment changed
         if (url != null && url.contains("#")) {
             webView.loadUrl("about:blank");

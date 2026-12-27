@@ -1,0 +1,77 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build, sign, and verify APK
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/34.* "$SDK_ROOT"/build-tools/35.* 2>/dev/null | sort -V | tail -n 1)"
+          ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
+          if [ ! -f "$ANDROID_JAR" ]; then
+            ANDROID_JAR="$(ls -d "$SDK_ROOT"/platforms/android-*/android.jar | sort -V | tail -n 1)"
+          fi
+          echo "Using build-tools: $BUILD_TOOLS"
+          echo "Using android.jar: $ANDROID_JAR"
+
+          BUILD_DIR="$RUNNER_TEMP/ag-build"
+          rm -rf "$BUILD_DIR"
+          mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex"
+
+          "$BUILD_TOOLS/aapt2" compile --dir app/res -o "$BUILD_DIR/res.zip"
+          "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" \
+            --manifest app/AndroidManifest.xml \
+            -o "$BUILD_DIR/unaligned.apk" \
+            --java "$BUILD_DIR/gen" \
+            "$BUILD_DIR/res.zip"
+
+          javac --release 11 -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" \
+            $(find app/src -name '*.java' | sort -u)
+
+          "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 24 --output "$BUILD_DIR/dex" \
+            $(find "$BUILD_DIR/classes" -name '*.class' | sort -u)
+
+          (cd "$BUILD_DIR/dex" && zip -q "$BUILD_DIR/unaligned.apk" classes.dex)
+          "$BUILD_TOOLS/zipalign" -f 4 "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
+
+          keytool -genkeypair -noprompt \
+            -keystore "$BUILD_DIR/ci.jks" \
+            -alias antigravity \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass antigravity -keypass antigravity \
+            -dname "CN=Antigravity Termux CI, OU=OSS, O=GUKOORI, L=Local, ST=Local, C=CN"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$BUILD_DIR/ci.jks" \
+            --ks-key-alias antigravity \
+            --ks-pass pass:antigravity \
+            --key-pass pass:antigravity \
+            --out Antigravity-v3.0.apk \
+            "$BUILD_DIR/aligned.apk"
+
+          "$BUILD_TOOLS/apksigner" verify --verbose Antigravity-v3.0.apk
+          ls -lh Antigravity-v3.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antigravity-v3.0-apk
+          path: Antigravity-v3.0.apk
