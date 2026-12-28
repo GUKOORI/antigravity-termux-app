@@ -7,10 +7,13 @@
 **给手机 Termux 版 `agy --hub` 做的 52.6 KB 全屏 WebView 套壳：桌面点开自动起服务、自动抓 Token，未登录自动转浏览器完成 Google 认证。**
 
 [![Release](https://img.shields.io/github/v/release/GUKOORI/antigravity-termux-app?style=flat-square&color=2563EB)](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)
+[![Bilibili Demo](https://img.shields.io/badge/Bilibili-%E6%BC%94%E7%A4%BA%E8%A7%86%E9%A2%91-FB7299?style=flat-square&logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1u82wzsEw1/)
 [![Build APK](https://github.com/GUKOORI/antigravity-termux-app/actions/workflows/build.yml/badge.svg)](https://github.com/GUKOORI/antigravity-termux-app/actions/workflows/build.yml)
 [![APK Size](https://img.shields.io/badge/APK-52.6%20KB-059669?style=flat-square)](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(%E6%97%A0%E9%9C%80Root)-3DDC84?style=flat-square)](#)
 [![License](https://img.shields.io/github/license/GUKOORI/antigravity-termux-app?style=flat-square)](LICENSE)
+
+🎬 **[点击观看 B 站实机演示视频（85 秒一镜到底）](https://www.bilibili.com/video/BV1u82wzsEw1/)**
 
 </div>
 
