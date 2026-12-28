@@ -15,7 +15,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -23,6 +23,10 @@ jobs:
       - name: Build, sign, and verify APK
         run: |
           set -euo pipefail
+          VERSION="$(grep -Eo 'android:versionName="[^"]+"' app/AndroidManifest.xml | cut -d'"' -f2)"
+          APK_NAME="Antigravity-v${VERSION}.apk"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           BUILD_TOOLS="$(ls -d "$SDK_ROOT"/build-tools/34.* "$SDK_ROOT"/build-tools/35.* 2>/dev/null | sort -V | tail -n 1)"
           ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
@@ -64,14 +68,14 @@ jobs:
             --ks-key-alias antigravity \
             --ks-pass pass:antigravity \
             --key-pass pass:antigravity \
-            --out Antigravity-v3.0.apk \
+            --out "$APK_NAME" \
             "$BUILD_DIR/aligned.apk"
 
-          "$BUILD_TOOLS/apksigner" verify --verbose Antigravity-v3.0.apk
-          ls -lh Antigravity-v3.0.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK_NAME"
+          ls -lh "$APK_NAME"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Antigravity-v3.0-apk
-          path: Antigravity-v3.0.apk
+          name: Antigravity-apk
+          path: ${{ env.APK_NAME }}

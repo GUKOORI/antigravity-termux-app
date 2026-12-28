@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     private static final String TERMUX_HOME = "/data/data/com.termux/files/home";
     private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
     private static final int TERMUX_PERM_REQUEST_CODE = 1002;
-    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 20000L;
+    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 22000L;
 
     private static final String SETUP_ALLOW_EXTERNAL_CMD =
             "mkdir -p ~/.termux && (grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties 2>/dev/null "
@@ -59,8 +59,10 @@ public class MainActivity extends Activity {
     private static final String INSTALL_AGY_CMD =
             "curl -fsSL https://antigravity.google/cli/install.sh | bash";
 
-    // Self-contained Termux launcher: starts agy --hub (if needed or on restart),
-    // waits for #t=<token> in log, and returns it via PendingIntent stdout.
+    // Self-contained Termux launcher (v3.1):
+    // 1) Checks `agy login --status`; if not signed in, runs `agy login` (with --no-browser fallback)
+    //    and returns AUTH_URL + AUTH_MODE (CALLBACK or CODE) so the app opens Chrome Custom Tab.
+    // 2) Starts `agy --hub` (if needed or on restart), captures #t=<token>, and returns TOKEN_URL.
     private static final String AUTO_LOGIN_BASH_SCRIPT =
             "export HOME=\"/data/data/com.termux/files/home\"\n"
                     + "export PREFIX=\"/data/data/com.termux/files/usr\"\n"
@@ -68,30 +70,38 @@ public class MainActivity extends Activity {
                     + "MODE=\"${1:-auto}\"\n"
                     + "LOG=\"$HOME/.cache/agy-hub.log\"\n"
                     + "PIDFILE=\"$HOME/.cache/agy-hub.pid\"\n"
+                    + "AUTH_LOG=\"$HOME/.cache/agy-auth.log\"\n"
+                    + "AUTH_PIDFILE=\"$HOME/.cache/agy-auth.pid\"\n"
+                    + "AUTH_FIFO=\"$HOME/.cache/agy-auth.fifo\"\n"
                     + "mkdir -p \"$HOME/.cache\"\n"
                     + "ESC=$(printf '\\033')\n"
+                    + "strip_ansi() {\n"
+                    + "  sed \"s/${ESC}\\[[0-9;]*[a-zA-Z]//g\" \"$1\" | tr -d '\\r'\n"
+                    + "}\n"
                     + "find_token() {\n"
                     + "  [ -f \"$LOG\" ] || return 1\n"
-                    + "  sed \"s/${ESC}\\[[0-9;]*[a-zA-Z]//g\" \"$LOG\" | tr -d '\\r' | grep -Eo 'http://(localhost|127\\.0\\.0\\.1):4400/#t=[^[:space:]\"'\\''<>]+' | tail -n 1\n"
+                    + "  strip_ansi \"$LOG\" | grep -Eo 'http://(localhost|127\\.0\\.0\\.1):4400/#t=[^[:space:]\"'\\''<>]+' | tail -n 1\n"
                     + "}\n"
                     + "find_auth() {\n"
-                    + "  [ -f \"$LOG\" ] || return 1\n"
-                    + "  sed \"s/${ESC}\\[[0-9;]*[a-zA-Z]//g\" \"$LOG\" | tr -d '\\r' | grep -Eo 'https://accounts\\.google\\.com/[^[:space:]\"'\\''<>]+' | tail -n 1\n"
+                    + "  [ -f \"$1\" ] || return 1\n"
+                    + "  strip_ansi \"$1\" | grep -Eo 'https://accounts\\.google\\.com/[^[:space:]\"'\\''<>]+' | tail -n 1\n"
                     + "}\n"
                     + "port_open() {\n"
                     + "  (: < /dev/tcp/127.0.0.1/4400) 2>/dev/null\n"
                     + "}\n"
-                    + "stop_existing() {\n"
-                    + "  if [ -f \"$PIDFILE\" ]; then\n"
-                    + "    OLD_PID=$(cat \"$PIDFILE\" 2>/dev/null || true)\n"
+                    + "stop_by_arg() {\n"
+                    + "  local pf=\"$1\" pat=\"$2\"\n"
+                    + "  if [ -f \"$pf\" ]; then\n"
+                    + "    OLD_PID=$(cat \"$pf\" 2>/dev/null || true)\n"
                     + "    [ -n \"$OLD_PID\" ] && kill \"$OLD_PID\" 2>/dev/null || true\n"
+                    + "    rm -f \"$pf\"\n"
                     + "  fi\n"
                     + "  for p in /proc/[0-9]*; do\n"
                     + "    pid=\"${p#/proc/}\"\n"
                     + "    [ \"$pid\" = \"$$\" ] && continue\n"
                     + "    cmd=\"$(tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null || true)\"\n"
                     + "    case \"$cmd\" in\n"
-                    + "      *agy*\" --hub\"*)\n"
+                    + "      *agy*\" $pat\"*)\n"
                     + "        case \"$cmd\" in\n"
                     + "          *\"/bash \"*|*\"bash -c\"*) ;;\n"
                     + "          *) kill \"$pid\" 2>/dev/null || true ;;\n"
@@ -99,18 +109,78 @@ public class MainActivity extends Activity {
                     + "        ;;\n"
                     + "    esac\n"
                     + "  done\n"
-                    + "  for i in 1 2 3 4 5 6 7 8; do\n"
-                    + "    port_open || break\n"
+                    + "}\n"
+                    + "start_oauth_login() {\n"
+                    + "  stop_by_arg \"$AUTH_PIDFILE\" \"login\"\n"
+                    + "  rm -f \"$AUTH_FIFO\"\n"
+                    + "  mkfifo \"$AUTH_FIFO\"\n"
+                    + "  : > \"$AUTH_LOG\"\n"
+                    + "  nohup \"$AGY_BIN\" login <> \"$AUTH_FIFO\" > \"$AUTH_LOG\" 2>&1 &\n"
+                    + "  APID=$!\n"
+                    + "  echo \"$APID\" > \"$AUTH_PIDFILE\"\n"
+                    + "  disown \"$APID\" 2>/dev/null || true\n"
+                    + "  k=0\n"
+                    + "  while [ \"$k\" -lt 32 ]; do\n"
+                    + "    A=\"$(find_auth \"$AUTH_LOG\" || true)\"\n"
+                    + "    if [ -n \"$A\" ]; then\n"
+                    + "      case \"$A\" in\n"
+                    + "        *localhost*|*127.0.0.1*) echo \"AUTH_MODE=CALLBACK\" ;;\n"
+                    + "        *) echo \"AUTH_MODE=CODE\" ;;\n"
+                    + "      esac\n"
+                    + "      echo \"AUTH_URL=$A\"\n"
+                    + "      exit 0\n"
+                    + "    fi\n"
+                    + "    kill -0 \"$APID\" 2>/dev/null || break\n"
                     + "    sleep 0.25\n"
+                    + "    k=$((k + 1))\n"
                     + "  done\n"
+                    + "  stop_by_arg \"$AUTH_PIDFILE\" \"login\"\n"
+                    + "  rm -f \"$AUTH_FIFO\"\n"
+                    + "  mkfifo \"$AUTH_FIFO\"\n"
+                    + "  : > \"$AUTH_LOG\"\n"
+                    + "  nohup \"$AGY_BIN\" login --no-browser <> \"$AUTH_FIFO\" > \"$AUTH_LOG\" 2>&1 &\n"
+                    + "  APID=$!\n"
+                    + "  echo \"$APID\" > \"$AUTH_PIDFILE\"\n"
+                    + "  disown \"$APID\" 2>/dev/null || true\n"
+                    + "  k=0\n"
+                    + "  while [ \"$k\" -lt 32 ]; do\n"
+                    + "    A=\"$(find_auth \"$AUTH_LOG\" || true)\"\n"
+                    + "    if [ -n \"$A\" ]; then\n"
+                    + "      echo \"AUTH_MODE=CODE\"\n"
+                    + "      echo \"AUTH_URL=$A\"\n"
+                    + "      exit 0\n"
+                    + "    fi\n"
+                    + "    if ! kill -0 \"$APID\" 2>/dev/null; then\n"
+                    + "      echo \"ERR=LOGIN_EXITED\"\n"
+                    + "      tail -n 6 \"$AUTH_LOG\" 2>/dev/null || true\n"
+                    + "      exit 1\n"
+                    + "    fi\n"
+                    + "    sleep 0.25\n"
+                    + "    k=$((k + 1))\n"
+                    + "  done\n"
+                    + "  echo \"ERR=LOGIN_TIMEOUT\"\n"
+                    + "  tail -n 6 \"$AUTH_LOG\" 2>/dev/null || true\n"
+                    + "  exit 1\n"
                     + "}\n"
                     + "AGY_BIN=\"$(command -v agy 2>/dev/null || true)\"\n"
                     + "if [ -z \"$AGY_BIN\" ]; then\n"
                     + "  echo \"ERR=AGY_NOT_FOUND\"\n"
                     + "  exit 127\n"
                     + "fi\n"
+                    + "if [ \"$MODE\" = \"login\" ]; then\n"
+                    + "  start_oauth_login\n"
+                    + "fi\n"
+                    + "if [ \"$MODE\" = \"restart\" ] || ! port_open; then\n"
+                    + "  if ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "    start_oauth_login\n"
+                    + "  fi\n"
+                    + "fi\n"
                     + "if [ \"$MODE\" = \"restart\" ]; then\n"
-                    + "  stop_existing\n"
+                    + "  stop_by_arg \"$PIDFILE\" \"--hub\"\n"
+                    + "  for i in 1 2 3 4 5 6 7 8; do\n"
+                    + "    port_open || break\n"
+                    + "    sleep 0.25\n"
+                    + "  done\n"
                     + "elif port_open; then\n"
                     + "  T=\"$(find_token || true)\"\n"
                     + "  if [ -n \"$T\" ]; then\n"
@@ -139,8 +209,9 @@ public class MainActivity extends Activity {
                     + "    echo \"TOKEN_URL=$T\"\n"
                     + "    exit 0\n"
                     + "  fi\n"
-                    + "  A=\"$(find_auth || true)\"\n"
+                    + "  A=\"$(find_auth \"$LOG\" || true)\"\n"
                     + "  if [ -n \"$A\" ]; then\n"
+                    + "    echo \"AUTH_MODE=CALLBACK\"\n"
                     + "    echo \"AUTH_URL=$A\"\n"
                     + "    exit 0\n"
                     + "  fi\n"
@@ -160,6 +231,44 @@ public class MainActivity extends Activity {
                     + "tail -n 6 \"$LOG\" 2>/dev/null || true\n"
                     + "exit 1\n";
 
+    // Feeds an OAuth authorization code directly into `agy login`'s FIFO stdin (bypasses Termux TUI paste bugs)
+    private static final String SUBMIT_AUTH_CODE_BASH_SCRIPT =
+            "export HOME=\"/data/data/com.termux/files/home\"\n"
+                    + "export PREFIX=\"/data/data/com.termux/files/usr\"\n"
+                    + "export PATH=\"$HOME/.local/bin:$HOME/.agy/bin:$PREFIX/bin:$PATH\"\n"
+                    + "CODE=\"$1\"\n"
+                    + "AUTH_FIFO=\"$HOME/.cache/agy-auth.fifo\"\n"
+                    + "AUTH_LOG=\"$HOME/.cache/agy-auth.log\"\n"
+                    + "AGY_BIN=\"$(command -v agy 2>/dev/null || true)\"\n"
+                    + "if [ -z \"$AGY_BIN\" ]; then\n"
+                    + "  echo \"ERR=AGY_NOT_FOUND\"\n"
+                    + "  exit 127\n"
+                    + "fi\n"
+                    + "if \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "  echo \"STATUS=LOGIN_OK\"\n"
+                    + "  exit 0\n"
+                    + "fi\n"
+                    + "if [ ! -p \"$AUTH_FIFO\" ]; then\n"
+                    + "  echo \"ERR=NO_AUTH_SESSION\"\n"
+                    + "  exit 1\n"
+                    + "fi\n"
+                    + "(printf '%s\\n' \"$CODE\" > \"$AUTH_FIFO\") >/dev/null 2>&1 &\n"
+                    + "WPID=$!\n"
+                    + "i=0\n"
+                    + "while [ \"$i\" -lt 40 ]; do\n"
+                    + "  if \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "    kill \"$WPID\" 2>/dev/null || true\n"
+                    + "    echo \"STATUS=LOGIN_OK\"\n"
+                    + "    exit 0\n"
+                    + "  fi\n"
+                    + "  sleep 0.25\n"
+                    + "  i=$((i + 1))\n"
+                    + "done\n"
+                    + "kill \"$WPID\" 2>/dev/null || true\n"
+                    + "echo \"ERR=LOGIN_VERIFY_FAILED\"\n"
+                    + "tail -n 6 \"$AUTH_LOG\" 2>/dev/null || true\n"
+                    + "exit 1\n";
+
     private static volatile MainActivity activeInstance;
     private static int requestSeq = 100;
 
@@ -169,8 +278,15 @@ public class MainActivity extends Activity {
     private ProgressBar spinner;
     private TextView statusText;
     private TextView debugText;
-    private Button oneClickLoginBtn;
+
+    // OAuth Web Login section (opens Chrome Custom Tab + native Android code input fallback)
+    private LinearLayout oauthSection;
     private Button oauthLoginBtn;
+    private EditText authCodeInput;
+    private Button submitAuthCodeBtn;
+
+    private Button oneClickLoginBtn;
+    private Button googleLoginTriggerBtn;
     private LinearLayout helperRow;
     private Button copyCmdBtn;
     private Button openTermuxBtn;
@@ -187,9 +303,12 @@ public class MainActivity extends Activity {
     private boolean appRendered = false;
     private boolean autoTokenAttempted = false;
     private boolean autoRestartAttempted = false;
+    private boolean waitingForOAuthReturn = false;
+    private boolean allowAutoOpenOAuthBrowser = true;
     private int pendingRequestId = -1;
     private String pendingMode = "auto";
     private String pendingAuthUrl = null;
+    private String pendingAuthMode = "CALLBACK";
     private String copyCmdPayload = SETUP_ALLOW_EXTERNAL_CMD;
     private Runnable callbackTimeoutRunnable;
 
@@ -224,7 +343,7 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Overlay for loading, auto-login, onboarding, and manual fallback
+        // Overlay for loading, auto-login, OAuth web login, onboarding, and manual fallback
         overlayScroll = new ScrollView(this);
         overlayScroll.setFillViewport(true);
         overlayScroll.setBackgroundColor(Color.parseColor("#121212"));
@@ -260,33 +379,89 @@ public class MainActivity extends Activity {
         dbgParams.topMargin = (int) (10 * d);
         loadingOverlay.addView(debugText, dbgParams);
 
+        // OAuth web sign-in card (Chrome Custom Tab + native Android code paste box)
+        oauthSection = new LinearLayout(this);
+        oauthSection.setOrientation(LinearLayout.VERTICAL);
+        oauthSection.setVisibility(View.GONE);
+        LinearLayout.LayoutParams osParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        osParams.topMargin = (int) (18 * d);
+
+        oauthLoginBtn = makeStyledButton("🌐 打开浏览器完成 Google 登录", "#059669", "#FFFFFF", d);
+        oauthLoginBtn.setOnClickListener(v -> {
+            if (pendingAuthUrl != null && !pendingAuthUrl.isEmpty()) {
+                waitingForOAuthReturn = true;
+                openInChromeCustomTab(pendingAuthUrl);
+            } else {
+                allowAutoOpenOAuthBrowser = true;
+                requestTermuxAutoLogin("login", "正在获取 Google 登录链接...");
+            }
+        });
+        oauthSection.addView(oauthLoginBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        authCodeInput = new EditText(this);
+        authCodeInput.setHint("若浏览器显示授权码/验证码，直接粘贴到这里（原生输入，不卡 TUI）");
+        authCodeInput.setHintTextColor(Color.parseColor("#6B7280"));
+        authCodeInput.setTextColor(Color.parseColor("#F3F4F6"));
+        authCodeInput.setBackgroundColor(Color.parseColor("#1F2937"));
+        authCodeInput.setTextSize(13);
+        authCodeInput.setSingleLine(true);
+        authCodeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        int codePad = (int) (12 * d);
+        authCodeInput.setPadding(codePad, codePad, codePad, codePad);
+        LinearLayout.LayoutParams acParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        acParams.topMargin = (int) (12 * d);
+        oauthSection.addView(authCodeInput, acParams);
+
+        submitAuthCodeBtn = makeStyledButton("✅ 提交验证码并自动进入", "#0D9488", "#FFFFFF", d);
+        submitAuthCodeBtn.setOnClickListener(v -> {
+            String code = authCodeInput.getText().toString().trim();
+            if (code.isEmpty()) {
+                Toast.makeText(this, "请先粘贴浏览器给出的验证码", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            submitOAuthCodeToTermux(code);
+        });
+        LinearLayout.LayoutParams scParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        scParams.topMargin = (int) (8 * d);
+        oauthSection.addView(submitAuthCodeBtn, scParams);
+
+        loadingOverlay.addView(oauthSection, osParams);
+
         // Primary one-click login button
         oneClickLoginBtn = makeStyledButton("⚡ 一键启动并自动登录", "#2563EB", "#FFFFFF", d);
         oneClickLoginBtn.setVisibility(View.GONE);
         oneClickLoginBtn.setOnClickListener(v -> {
             autoTokenAttempted = true;
             autoRestartAttempted = true;
+            allowAutoOpenOAuthBrowser = true;
             requestTermuxAutoLogin("restart", "正在一键启动 agy --hub 并拉取 Token...");
         });
         LinearLayout.LayoutParams ocParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        ocParams.topMargin = (int) (20 * d);
+        ocParams.topMargin = (int) (16 * d);
         loadingOverlay.addView(oneClickLoginBtn, ocParams);
 
-        // OAuth browser button (shown only if agy needs initial Google sign-in)
-        oauthLoginBtn = makeStyledButton("去浏览器完成 Google 登录", "#059669", "#FFFFFF", d);
-        oauthLoginBtn.setVisibility(View.GONE);
-        oauthLoginBtn.setOnClickListener(v -> {
-            if (pendingAuthUrl != null && !pendingAuthUrl.isEmpty()) {
-                openInChromeCustomTab(pendingAuthUrl);
-            }
+        // Dedicated trigger for Google OAuth web sign-in
+        googleLoginTriggerBtn = makeStyledButton("🔑 网页登录 / 切换 Google 账号", "#1E3A8A", "#DBEAFE", d);
+        googleLoginTriggerBtn.setVisibility(View.GONE);
+        googleLoginTriggerBtn.setOnClickListener(v -> {
+            allowAutoOpenOAuthBrowser = true;
+            requestTermuxAutoLogin("login", "正在生成 Google 网页登录链接...");
         });
-        LinearLayout.LayoutParams oaParams = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams glParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        oaParams.topMargin = (int) (10 * d);
-        loadingOverlay.addView(oauthLoginBtn, oaParams);
+        glParams.topMargin = (int) (10 * d);
+        loadingOverlay.addView(googleLoginTriggerBtn, glParams);
 
         // Onboarding helper row: copy setup command + open Termux
         helperRow = new LinearLayout(this);
@@ -405,12 +580,8 @@ public class MainActivity extends Activity {
                 if ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)) {
                     return false;
                 }
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                    return true;
-                } catch (Exception e) {
-                    return false;
-                }
+                openInChromeCustomTab(uri.toString());
+                return true;
             }
 
             @Override
@@ -418,7 +589,8 @@ public class MainActivity extends Activity {
                 super.onPageFinished(view, url);
                 if ("about:blank".equals(url)) return;
                 CookieManager.getInstance().flush();
-                if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE) {
+                if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE
+                        && oauthSection.getVisibility() != View.VISIBLE) {
                     statusText.setText("页面已下载，正在初始化界面...");
                     scheduleRootCheck(0);
                 }
@@ -450,7 +622,8 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
-                if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE) {
+                if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE
+                        && oauthSection.getVisibility() != View.VISIBLE) {
                     statusText.setText("正在加载 Antigravity (" + newProgress + "%)...");
                 }
             }
@@ -499,6 +672,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activeInstance = this;
+        if (waitingForOAuthReturn && !appRendered) {
+            waitingForOAuthReturn = false;
+            if ("CALLBACK".equals(pendingAuthMode)) {
+                // Prevent auto-reopening browser if user cancelled sign-in early
+                allowAutoOpenOAuthBrowser = false;
+                requestTermuxAutoLogin("auto", "已从浏览器返回，正在校验登录并启动 agy --hub...");
+            }
+        }
     }
 
     @Override
@@ -547,12 +728,13 @@ public class MainActivity extends Activity {
     private void startAutoFlow() {
         autoTokenAttempted = false;
         autoRestartAttempted = false;
+        allowAutoOpenOAuthBrowser = true;
         showLoadingState("正在检查本地服务 (4400)...");
         new Thread(() -> {
             if (isPort4400Open()) {
                 runOnUiThread(() -> reloadApp(PRIMARY_URL));
             } else {
-                runOnUiThread(() -> requestTermuxAutoLogin("auto", "正在后台自动启动 agy --hub 并拉取 Token..."));
+                runOnUiThread(() -> requestTermuxAutoLogin("auto", "正在检查登录状态并自动启动 agy --hub..."));
             }
         }).start();
     }
@@ -575,7 +757,6 @@ public class MainActivity extends Activity {
 
     private void requestTermuxAutoLogin(String mode, String message) {
         pendingMode = mode;
-        pendingAuthUrl = null;
         if (!isTermuxInstalled()) {
             showControlPanel("未检测到 Termux，请先安装 Termux 并部署 agy CLI", false, false);
             return;
@@ -586,10 +767,19 @@ public class MainActivity extends Activity {
             return;
         }
         showLoadingState(message);
-        dispatchTermuxBashCommand(mode);
+        dispatchTermuxScript(AUTO_LOGIN_BASH_SCRIPT, mode);
     }
 
-    private void dispatchTermuxBashCommand(String mode) {
+    private void submitOAuthCodeToTermux(String authCode) {
+        if (checkSelfPermission(TERMUX_PERM) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{TERMUX_PERM}, TERMUX_PERM_REQUEST_CODE);
+            return;
+        }
+        showLoadingState("正在提交验证码完成 Google 登录...");
+        dispatchTermuxScript(SUBMIT_AUTH_CODE_BASH_SCRIPT, authCode);
+    }
+
+    private void dispatchTermuxScript(String script, String arg1) {
         cancelCallbackTimeout();
         final int reqId = ++requestSeq;
         pendingRequestId = reqId;
@@ -611,7 +801,7 @@ public class MainActivity extends Activity {
             intent.setComponent(new ComponentName(TERMUX_PKG, "com.termux.app.RunCommandService"));
             intent.putExtra("com.termux.RUN_COMMAND_PATH", TERMUX_BASH);
             intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS",
-                    new String[]{"-c", AUTO_LOGIN_BASH_SCRIPT, "--", mode});
+                    new String[]{"-c", script, "--", arg1});
             intent.putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME);
             intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
             intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent);
@@ -662,6 +852,7 @@ public class MainActivity extends Activity {
 
         String tokenUrl = null;
         String authUrl = null;
+        String authMode = "CALLBACK";
         String status = null;
         String errCode = null;
         StringBuilder extraLog = new StringBuilder();
@@ -675,6 +866,8 @@ public class MainActivity extends Activity {
                     tokenUrl = line.substring("TOKEN_URL=".length()).trim();
                 } else if (line.startsWith("AUTH_URL=")) {
                     authUrl = line.substring("AUTH_URL=".length()).trim();
+                } else if (line.startsWith("AUTH_MODE=")) {
+                    authMode = line.substring("AUTH_MODE=".length()).trim();
                 } else if (line.startsWith("STATUS=")) {
                     status = line.substring("STATUS=".length()).trim();
                 } else if (line.startsWith("ERR=")) {
@@ -690,12 +883,27 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if ("LOGIN_OK".equals(status)) {
+            authCodeInput.setText("");
+            Toast.makeText(this, "Google 登录成功！正在启动 agy --hub...", Toast.LENGTH_SHORT).show();
+            autoTokenAttempted = false;
+            autoRestartAttempted = false;
+            requestTermuxAutoLogin("auto", "Google 登录成功！正在启动 agy --hub 并获取 Token...");
+            return;
+        }
+
         if (authUrl != null && !authUrl.isEmpty()) {
             pendingAuthUrl = authUrl;
-            showControlPanel(
-                    "检测到尚未登录 Google 账号\n请先点击下方按钮完成登录，完成后切回本应用再点「一键登录」",
-                    false,
-                    true);
+            pendingAuthMode = authMode;
+            String prompt = "CALLBACK".equals(authMode)
+                    ? "请先在浏览器完成 Google 账号登录\n授权后关掉网页即可自动进入全屏（若页面给了验证码，也可直接在下方粘贴提交）"
+                    : "请在浏览器完成 Google 登录并复制验证码\n关掉网页回到这里，直接粘贴进下方原生输入框提交（无需进 Termux）";
+            showControlPanel(prompt, false, true);
+            if (allowAutoOpenOAuthBrowser) {
+                allowAutoOpenOAuthBrowser = false;
+                waitingForOAuthReturn = true;
+                openInChromeCustomTab(authUrl);
+            }
             return;
         }
 
@@ -721,6 +929,17 @@ public class MainActivity extends Activity {
                     "Termux 中未检测到 agy CLI\n点击下方复制安装命令，在 Termux 粘贴执行后再回来点「一键登录」",
                     true,
                     false);
+            return;
+        }
+
+        if ("NO_AUTH_SESSION".equals(errCode) || "LOGIN_VERIFY_FAILED".equals(errCode)) {
+            if (extraLog.length() > 0) {
+                appendError(extraLog.toString().trim());
+            }
+            showControlPanel(
+                    "验证码未通过或登录会话已过期\n请点「网页登录 / 切换 Google 账号」重新打开登录页再试",
+                    false,
+                    true);
             return;
         }
 
@@ -750,8 +969,8 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == TERMUX_PERM_REQUEST_CODE) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                showLoadingState("已获授权，正在后台拉起 agy --hub 并获取 Token...");
-                dispatchTermuxBashCommand(pendingMode);
+                showLoadingState("已获授权，正在后台检查登录并启动 agy --hub...");
+                dispatchTermuxScript(AUTO_LOGIN_BASH_SCRIPT, pendingMode);
             } else {
                 showControlPanel("未授予 Termux 命令权限\n请在系统应用权限中允许调用 Termux 后重试", false, false);
             }
@@ -811,7 +1030,8 @@ public class MainActivity extends Activity {
                             overlayScroll.setVisibility(View.GONE);
                         } else if (attempt < 20) {
                             scheduleRootCheck(attempt + 1);
-                        } else if (oneClickLoginBtn.getVisibility() != View.VISIBLE) {
+                        } else if (oneClickLoginBtn.getVisibility() != View.VISIBLE
+                                && oauthSection.getVisibility() != View.VISIBLE) {
                             handleMissingCsrfToken();
                         }
                     });
@@ -829,15 +1049,16 @@ public class MainActivity extends Activity {
         spinner.setVisibility(View.VISIBLE);
         statusText.setText(message);
         debugText.setVisibility(View.GONE);
+        oauthSection.setVisibility(View.GONE);
         oneClickLoginBtn.setVisibility(View.GONE);
-        oauthLoginBtn.setVisibility(View.GONE);
+        googleLoginTriggerBtn.setVisibility(View.GONE);
         helperRow.setVisibility(View.GONE);
         urlInput.setVisibility(View.GONE);
         manualRow.setVisibility(View.GONE);
         overlayScroll.setVisibility(View.VISIBLE);
     }
 
-    private void showControlPanel(String title, boolean showHelperRow, boolean showOAuthBtn) {
+    private void showControlPanel(String title, boolean showHelperRow, boolean showOAuthSection) {
         spinner.setVisibility(View.GONE);
         statusText.setText(title);
         if (errorLog.length() > 0) {
@@ -846,8 +1067,9 @@ public class MainActivity extends Activity {
         } else {
             debugText.setVisibility(View.GONE);
         }
+        oauthSection.setVisibility(showOAuthSection ? View.VISIBLE : View.GONE);
         oneClickLoginBtn.setVisibility(View.VISIBLE);
-        oauthLoginBtn.setVisibility(showOAuthBtn ? View.VISIBLE : View.GONE);
+        googleLoginTriggerBtn.setVisibility(View.VISIBLE);
         helperRow.setVisibility(showHelperRow ? View.VISIBLE : View.GONE);
         urlInput.setVisibility(View.VISIBLE);
         manualRow.setVisibility(View.VISIBLE);
