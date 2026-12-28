@@ -171,14 +171,17 @@ public class MainActivity extends Activity {
                     + "  start_oauth_login\n"
                     + "fi\n"
                     + "if [ \"$MODE\" = \"verify_login\" ]; then\n"
-                    + "  v=0\n"
-                    + "  while [ \"$v\" -lt 25 ]; do\n"
-                    + "    if \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
-                    + "      break\n"
-                    + "    fi\n"
-                    + "    sleep 0.4\n"
-                    + "    v=$((v + 1))\n"
-                    + "  done\n"
+                    + "  APID=\"$(cat \"$AUTH_PIDFILE\" 2>/dev/null || true)\"\n"
+                    + "  if ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "    v=0\n"
+                    + "    while [ \"$v\" -lt 20 ]; do\n"
+                    + "      if [ -n \"$APID\" ] && ! kill -0 \"$APID\" 2>/dev/null; then\n"
+                    + "        break\n"
+                    + "      fi\n"
+                    + "      sleep 0.25\n"
+                    + "      v=$((v + 1))\n"
+                    + "    done\n"
+                    + "  fi\n"
                     + "  if ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
                     + "    A=\"$(find_auth \"$AUTH_LOG\" || true)\"\n"
                     + "    if [ -n \"$A\" ]; then\n"
@@ -299,6 +302,7 @@ public class MainActivity extends Activity {
     private ProgressBar spinner;
     private TextView statusText;
     private TextView debugText;
+    private Button cancelWaitBtn;
 
     // OAuth Web Login section (opens Chrome Custom Tab + native Android code input fallback)
     private LinearLayout oauthSection;
@@ -399,6 +403,23 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         dbgParams.topMargin = (int) (10 * d);
         loadingOverlay.addView(debugText, dbgParams);
+
+        // Quick escape button shown during verify_login wait if user cancelled browser sign-in
+        cancelWaitBtn = makeStyledButton("取消等待，返回登录页", "#1F2937", "#9CA3AF", d);
+        cancelWaitBtn.setVisibility(View.GONE);
+        cancelWaitBtn.setOnClickListener(v -> {
+            pendingRequestId = -1;
+            cancelCallbackTimeout();
+            showControlPanel(
+                    "已取消自动等待\n点击下方按钮可继续打开 Google 登录页或一键启动",
+                    false,
+                    pendingAuthUrl != null && !pendingAuthUrl.isEmpty());
+        });
+        LinearLayout.LayoutParams cwParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        cwParams.topMargin = (int) (18 * d);
+        loadingOverlay.addView(cancelWaitBtn, cwParams);
 
         // OAuth web sign-in card (Chrome Custom Tab + native Android code paste box)
         oauthSection = new LinearLayout(this);
@@ -700,9 +721,10 @@ public class MainActivity extends Activity {
             waitingForOAuthReturn = false;
             if ("CALLBACK".equals(pendingAuthMode)) {
                 // Prevent auto-reopening browser if user cancelled sign-in early;
-                // use verify_login so we wait for background `agy login` to finish token exchange instead of killing it
+                // use verify_login so we wait up to 5s for background `agy login` to exit after token exchange
                 allowAutoOpenOAuthBrowser = false;
-                requestTermuxAutoLogin("verify_login", "已从浏览器返回，正在完成 Google 认证并启动 agy --hub...");
+                requestTermuxAutoLogin("verify_login", "已从浏览器返回，正在完成 Google 认证...");
+                cancelWaitBtn.setVisibility(View.VISIBLE);
             }
         }
     }
@@ -1074,6 +1096,7 @@ public class MainActivity extends Activity {
         spinner.setVisibility(View.VISIBLE);
         statusText.setText(message);
         debugText.setVisibility(View.GONE);
+        cancelWaitBtn.setVisibility(View.GONE);
         oauthSection.setVisibility(View.GONE);
         oneClickLoginBtn.setVisibility(View.GONE);
         googleLoginTriggerBtn.setVisibility(View.GONE);
@@ -1085,6 +1108,7 @@ public class MainActivity extends Activity {
 
     private void showControlPanel(String title, boolean showHelperRow, boolean showOAuthSection) {
         spinner.setVisibility(View.GONE);
+        cancelWaitBtn.setVisibility(View.GONE);
         statusText.setText(title);
         if (errorLog.length() > 0) {
             debugText.setText(errorLog.toString().trim());
