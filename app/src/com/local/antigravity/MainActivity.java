@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     private static final String TERMUX_HOME = "/data/data/com.termux/files/home";
     private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
     private static final int TERMUX_PERM_REQUEST_CODE = 1002;
-    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 30000L;
+    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 35000L;
 
     private static final String SETUP_ALLOW_EXTERNAL_CMD =
             "mkdir -p ~/.termux && (grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties 2>/dev/null "
@@ -172,9 +172,12 @@ public class MainActivity extends Activity {
                     + "fi\n"
                     + "if [ \"$MODE\" = \"verify_login\" ]; then\n"
                     + "  APID=\"$(cat \"$AUTH_PIDFILE\" 2>/dev/null || true)\"\n"
-                    + "  if ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "  if ! grep -q '^Signed in as ' \"$AUTH_LOG\" 2>/dev/null && ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
                     + "    v=0\n"
-                    + "    while [ \"$v\" -lt 20 ]; do\n"
+                    + "    while [ \"$v\" -lt 72 ]; do\n"
+                    + "      if grep -q '^Signed in as ' \"$AUTH_LOG\" 2>/dev/null; then\n"
+                    + "        break\n"
+                    + "      fi\n"
                     + "      if [ -n \"$APID\" ] && ! kill -0 \"$APID\" 2>/dev/null; then\n"
                     + "        break\n"
                     + "      fi\n"
@@ -405,7 +408,7 @@ public class MainActivity extends Activity {
         loadingOverlay.addView(debugText, dbgParams);
 
         // Quick escape button shown during verify_login wait if user cancelled browser sign-in
-        cancelWaitBtn = makeStyledButton("取消等待，返回登录页", "#1F2937", "#9CA3AF", d);
+        cancelWaitBtn = makeStyledButton("我没登录 / 立即返回", "#1F2937", "#9CA3AF", d);
         cancelWaitBtn.setVisibility(View.GONE);
         cancelWaitBtn.setOnClickListener(v -> {
             pendingRequestId = -1;
@@ -723,7 +726,7 @@ public class MainActivity extends Activity {
                 // Prevent auto-reopening browser if user cancelled sign-in early;
                 // use verify_login so we wait up to 5s for background `agy login` to exit after token exchange
                 allowAutoOpenOAuthBrowser = false;
-                requestTermuxAutoLogin("verify_login", "已从浏览器返回，正在完成 Google 认证...");
+                requestTermuxAutoLogin("verify_login", "已从浏览器返回，正在等待 Google 完成令牌交换...\n（约 5～10 秒；若未登录可直接点下方返回）");
                 cancelWaitBtn.setVisibility(View.VISIBLE);
             }
         }
