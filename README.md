@@ -66,7 +66,7 @@ ln -s ~/storage/downloads/agy_work ~/work
 
 ### 第 2 步：安装 APK，点开即用
 
-1. 前往 **[GitHub Releases](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)** 下载最新 `Antigravity-v3.1.apk` 并安装。
+1. 前往 **[GitHub Releases](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)** 下载最新 APK（`Antigravity-v3.2.apk`）并安装。
 2. 桌面点开 **Antigravity** 图标，首次弹窗点击 **允许「在 Termux 环境中运行命令」**。
 3. 若尚未登录 Google 账号，App 会自动弹出 Chrome 轻窗口让你点账号授权（如网页给出验证码，直接切回 App 的原生输入框粘贴提交即可）；登录完成后自动拉起 `agy --hub` 并抓取 Token 秒进全屏！
 

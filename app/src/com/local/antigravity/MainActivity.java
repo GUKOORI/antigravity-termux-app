@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     private static final String TERMUX_HOME = "/data/data/com.termux/files/home";
     private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
     private static final int TERMUX_PERM_REQUEST_CODE = 1002;
-    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 22000L;
+    private static final long TERMUX_CALLBACK_TIMEOUT_MS = 30000L;
 
     private static final String SETUP_ALLOW_EXTERNAL_CMD =
             "mkdir -p ~/.termux && (grep -q '^allow-external-apps *= *true' ~/.termux/termux.properties 2>/dev/null "
@@ -170,7 +170,28 @@ public class MainActivity extends Activity {
                     + "if [ \"$MODE\" = \"login\" ]; then\n"
                     + "  start_oauth_login\n"
                     + "fi\n"
-                    + "if [ \"$MODE\" = \"restart\" ] || ! port_open; then\n"
+                    + "if [ \"$MODE\" = \"verify_login\" ]; then\n"
+                    + "  v=0\n"
+                    + "  while [ \"$v\" -lt 25 ]; do\n"
+                    + "    if \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "      break\n"
+                    + "    fi\n"
+                    + "    sleep 0.4\n"
+                    + "    v=$((v + 1))\n"
+                    + "  done\n"
+                    + "  if ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
+                    + "    A=\"$(find_auth \"$AUTH_LOG\" || true)\"\n"
+                    + "    if [ -n \"$A\" ]; then\n"
+                    + "      case \"$A\" in\n"
+                    + "        *localhost*|*127.0.0.1*) echo \"AUTH_MODE=CALLBACK\" ;;\n"
+                    + "        *) echo \"AUTH_MODE=CODE\" ;;\n"
+                    + "      esac\n"
+                    + "      echo \"AUTH_URL=$A\"\n"
+                    + "      exit 0\n"
+                    + "    fi\n"
+                    + "    start_oauth_login\n"
+                    + "  fi\n"
+                    + "elif [ \"$MODE\" = \"restart\" ] || ! port_open; then\n"
                     + "  if ! \"$AGY_BIN\" login --status >/dev/null 2>&1; then\n"
                     + "    start_oauth_login\n"
                     + "  fi\n"
@@ -624,7 +645,10 @@ public class MainActivity extends Activity {
             public void onProgressChanged(WebView view, int newProgress) {
                 if (!appRendered && oneClickLoginBtn.getVisibility() != View.VISIBLE
                         && oauthSection.getVisibility() != View.VISIBLE) {
-                    statusText.setText("正在加载 Antigravity (" + newProgress + "%)...");
+                    String cur = view != null ? view.getUrl() : null;
+                    if (cur != null && !"about:blank".equals(cur)) {
+                        statusText.setText("正在加载 Antigravity (" + newProgress + "%)...");
+                    }
                 }
             }
 
@@ -675,9 +699,10 @@ public class MainActivity extends Activity {
         if (waitingForOAuthReturn && !appRendered) {
             waitingForOAuthReturn = false;
             if ("CALLBACK".equals(pendingAuthMode)) {
-                // Prevent auto-reopening browser if user cancelled sign-in early
+                // Prevent auto-reopening browser if user cancelled sign-in early;
+                // use verify_login so we wait for background `agy login` to finish token exchange instead of killing it
                 allowAutoOpenOAuthBrowser = false;
-                requestTermuxAutoLogin("auto", "已从浏览器返回，正在校验登录并启动 agy --hub...");
+                requestTermuxAutoLogin("verify_login", "已从浏览器返回，正在完成 Google 认证并启动 agy --hub...");
             }
         }
     }
