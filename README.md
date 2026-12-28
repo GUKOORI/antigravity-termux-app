@@ -4,11 +4,11 @@
 
 # Antigravity Termux App
 
-**给手机 Termux 版 `agy --hub` 做的 ~51 KB 全屏 WebView 套壳：桌面点开自动起服务、自动抓 Token，未登录自动转浏览器完成 Google 认证。**
+**给手机 Termux 版 `agy --hub` 做的 52.6 KB 全屏 WebView 套壳：桌面点开自动起服务、自动抓 Token，未登录自动转浏览器完成 Google 认证。**
 
 [![Release](https://img.shields.io/github/v/release/GUKOORI/antigravity-termux-app?style=flat-square&color=2563EB)](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)
 [![Build APK](https://github.com/GUKOORI/antigravity-termux-app/actions/workflows/build.yml/badge.svg)](https://github.com/GUKOORI/antigravity-termux-app/actions/workflows/build.yml)
-[![APK Size](https://img.shields.io/badge/APK-~51%20KB-059669?style=flat-square)](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)
+[![APK Size](https://img.shields.io/badge/APK-52.6%20KB-059669?style=flat-square)](https://github.com/GUKOORI/antigravity-termux-app/releases/latest)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(%E6%97%A0%E9%9C%80Root)-3DDC84?style=flat-square)](#)
 [![License](https://img.shields.io/github/license/GUKOORI/antigravity-termux-app?style=flat-square)](LICENSE)
 
@@ -25,8 +25,8 @@ Google Antigravity CLI（`agy`）原生提供了 Android ARM64 构建，在手�
 2. 必须复制终端打印的 `http://localhost:4400/#t=<token>` 链接再切浏览器粘贴认证；
 3. 手机浏览器顶部一直占着一条网址栏。
 
-**说白了，本项目就是一个专门给 `agy --hub` 用的极简全屏 WebView 套壳（无第三方库，约 51 KB），只干 4 件实打实的事：**
-- **免终端折腾 Google 登录（v3.1 新增）**：检测到 `agy` 未登录时，自动拉起 `agy login` 并把 OAuth 链接直接转到 Chrome 轻窗口打开（不用在 Termux 小屏里手动选字复制 400 字符链接）；若网页返回验证码，直接在 App 的**安卓原生输入框**粘贴提交，彻底避开 Termux TUI 粘贴失灵的坑。
+**说白了，本项目就是一个专门给 `agy --hub` 用的极简全屏 WebView 套壳（无第三方库，仅 52.6 KB），只干 4 件实打实的事：**
+- **免终端折腾 Google 登录**：检测到 `agy` 未登录时，自动拉起 `agy login` 并把 OAuth 链接直接转到 Chrome 轻窗口打开（不用在 Termux 小屏里手动选字复制 400 字符链接）；授权后看到 `Sign-in complete` 直接关掉网页即可自动等待令牌落盘并进入全屏。若走 `--no-browser` 返回验证码，也可直接在 App 的**安卓原生输入框**粘贴提交，避开 Termux TUI 粘贴失灵的坑。
 - **自动拉起**：桌面点一下图标，检测到 4400 端口没开就自动在 Termux 后台执行 `agy --hub`。
 - **自动填 Token**：通过 Termux 官方 `RUN_COMMAND` + 私有 `PendingIntent` 自动接回 `#t=<token>` 并写入持久化 Cookie，省去每次手动复制粘贴。
 - **纯黑无顶栏全屏**：干掉浏览器地址栏，支持文件/图片上传、返回键历史和双击防误触退出。
@@ -86,7 +86,7 @@ git clone https://github.com/GUKOORI/antigravity-termux-app.git
 cd antigravity-termux-app
 ./scripts/build.sh
 ```
-约 4 秒后在当前目录生成签名好的 `Antigravity.apk`（约 48 KB）。
+约 4 秒后在当前目录生成签名好的 `Antigravity.apk`（约 52 KB）。
 
 > **升级提示**：如果之前装过 CI 签名的 Release 包而改为本机自编译（或反之），因签名证书不同，先卸载旧版再安装即可。
 
